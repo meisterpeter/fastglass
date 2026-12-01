@@ -144,7 +144,7 @@ export const App: React.FC = () => {
   const loadDemoWorkspace = async () => {
     setLoadingDemo(true);
     try {
-      const list = runtimeMode === 'server' ? LOCAL_DEMO_PATHS : ONLINE_DEMO_PATHS;
+      const list = ONLINE_DEMO_PATHS;
       for (const p of list) {
         await addTrackByPath(p);
       }
@@ -230,20 +230,16 @@ export const App: React.FC = () => {
                   >
                     {loadingDemo
                       ? 'Loading tracks...'
-                      : runtimeMode === 'server'
-                        ? 'Load Workspace Sample (Hi-C + TADs + ChIP + Eigenvector)'
-                        : 'Launch Interactive Demo (Hi-C + ce11 Genes + Tracks)'}
+                      : 'Launch Interactive Demo (Hi-C + ce11 Genes + Tracks)'}
                   </button>
-                  {runtimeMode === 'browser' && (
-                    <button
-                      onClick={() => void loadComparisonDemo()}
-                      disabled={loadingDemo}
-                      className="px-4 py-2 rounded-lg bg-violet-600/90 hover:bg-violet-500 disabled:opacity-50 text-xs font-medium text-white shadow-lg shadow-violet-900/30 flex items-center gap-1.5 transition-colors"
-                    >
-                      <GitCompareArrows className="w-3.5 h-3.5" />
-                      <span>Split &amp; Differential Demo (WT vs KO)</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={() => void loadComparisonDemo()}
+                    disabled={loadingDemo}
+                    className="px-4 py-2 rounded-lg bg-violet-600/90 hover:bg-violet-500 disabled:opacity-50 text-xs font-medium text-white shadow-lg shadow-violet-900/30 flex items-center gap-1.5 transition-colors"
+                  >
+                    <GitCompareArrows className="w-3.5 h-3.5" />
+                    <span>Split &amp; Differential Demo (WT vs KO)</span>
+                  </button>
                 </div>
 
                 <div className="text-[11px] text-slate-500 pt-2">

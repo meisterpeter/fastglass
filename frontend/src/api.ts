@@ -9,7 +9,7 @@ import type {
   TrackMetadata,
 } from './types';
 
-const BASE = '';
+const BASE = '.';
 
 type RuntimeMode = 'unknown' | 'server' | 'browser';
 

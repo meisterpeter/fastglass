@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 import threading
 import urllib.request
 from collections import defaultdict
@@ -11,7 +12,9 @@ import numpy as np
 
 from .adapters.base import TrackMetadata, resolve_chrom
 
-GENOME_CACHE_DIR = Path(__file__).resolve().parents[2] / ".genome_cache"
+GENOME_CACHE_DIR = Path(
+    os.environ.get("FASTGLASS_GENOME_CACHE", Path(__file__).resolve().parents[2] / ".genome_cache")
+)
 
 GENOME_CATALOG: dict[str, dict[str, Any]] = {
     "ce11": {
