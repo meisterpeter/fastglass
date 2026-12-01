@@ -12,9 +12,9 @@ import numpy as np
 
 from .adapters.base import TrackMetadata, resolve_chrom
 
-GENOME_CACHE_DIR = Path(
-    os.environ.get("FASTGLASS_GENOME_CACHE", Path(__file__).resolve().parents[2] / ".genome_cache")
-)
+_GENOME_HERE = Path(__file__).resolve()
+_GENOME_BASE = _GENOME_HERE.parents[2] if len(_GENOME_HERE.parents) > 2 else _GENOME_HERE.parent
+GENOME_CACHE_DIR = Path(os.environ.get("FASTGLASS_GENOME_CACHE") or (_GENOME_BASE / ".genome_cache"))
 
 GENOME_CATALOG: dict[str, dict[str, Any]] = {
     "ce11": {

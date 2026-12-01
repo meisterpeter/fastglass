@@ -15,8 +15,10 @@ from pydantic import BaseModel
 
 from .registry import TrackRegistry, detect_format
 
-DEFAULT_ROOT = Path(os.environ.get("FASTGLASS_ROOT", Path(__file__).resolve().parents[3]))
-UPLOAD_DIR = Path(os.environ.get("FASTGLASS_UPLOAD_DIR", Path(__file__).resolve().parents[2] / ".uploads"))
+_HERE = Path(__file__).resolve()
+_BASE_DIR = _HERE.parents[2] if len(_HERE.parents) > 2 else _HERE.parent
+DEFAULT_ROOT = Path(os.environ.get("FASTGLASS_ROOT") or (_HERE.parents[3] if len(_HERE.parents) > 3 else _BASE_DIR))
+UPLOAD_DIR = Path(os.environ.get("FASTGLASS_UPLOAD_DIR") or (_BASE_DIR / ".uploads"))
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".worktrees", ".agents", ".licenses", "fastglass"}
 
 registry = TrackRegistry(DEFAULT_ROOT)
@@ -321,7 +323,7 @@ def get_features_2d(
     return adapter.features_2d(chrom_x, cy, start_x, end_x, sy, ey, max_items=max_items)
 
 
-FRONTEND_DIST = Path(os.environ.get("FASTGLASS_STATIC_DIR", Path(__file__).resolve().parents[2] / "frontend" / "dist"))
+FRONTEND_DIST = Path(os.environ.get("FASTGLASS_STATIC_DIR") or (_BASE_DIR / "frontend" / "dist"))
 if (FRONTEND_DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
