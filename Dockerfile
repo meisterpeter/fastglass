@@ -1,5 +1,6 @@
 # Stage 1: Build Vite/React/WebGL2 frontend (server-backed mode)
 FROM node:22-alpine AS frontend-build
+RUN apk add --no-cache git
 WORKDIR /app/frontend
 COPY frontend/package.json ./
 RUN npm install --no-audit --no-fund

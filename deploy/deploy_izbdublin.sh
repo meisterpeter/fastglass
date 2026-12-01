@@ -8,6 +8,15 @@ set -euo pipefail
 
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 
+# Bypass broken Docker Desktop credsStore entries when running under Colima
+TMP_DCFG=$(mktemp -d /tmp/fg_dcfg.XXXXXX)
+trap 'rm -rf "$TMP_DCFG"' EXIT
+printf '{}' > "${TMP_DCFG}/config.json"
+export DOCKER_CONFIG="${TMP_DCFG}"
+if [ -S "${HOME}/.colima/default/docker.sock" ]; then
+  export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
+fi
+
 REPO_URL="https://github.com/meisterpeter/fastglass.git"
 INSTALL_DIR="${HOME}/fastglass"
 DATA_DIR="${HOME}/fastglass-data"
