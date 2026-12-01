@@ -5,6 +5,7 @@ import {
   Download,
   FileCode2,
   FolderOpen,
+  Globe,
   Image,
   Maximize2,
   PanelLeft,
@@ -15,7 +16,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { fetchGenomes, getRuntimeMode, searchGenes } from '../api';
-import { formatBp, formatBpExact, parseLocus, sharedCamera } from '../engine/camera';
+import {
+  ALL_CHROMS_ID,
+  buildChromSegments,
+  formatBp,
+  formatBpExact,
+  parseLocus,
+  sharedCamera,
+} from '../engine/camera';
 import { exportViewPNG, exportViewSVG } from '../engine/exporter';
 import { useViewerStore } from '../store/useViewerStore';
 import type { GeneSearchHit, GenomeInfo } from '../types';
@@ -46,6 +54,7 @@ export const TopBar: React.FC = () => {
   const [runtimeMode, setRuntimeMode] = useState<'server' | 'browser' | null>(null);
 
   const editingRef = useRef(false);
+  const lastSingleChromRef = useRef<string>('chrX');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -64,8 +73,12 @@ export const TopBar: React.FC = () => {
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         setChrom(st.chrom);
+        if (st.chrom !== ALL_CHROMS_ID) {
+          lastSingleChromRef.current = st.chrom;
+        }
         if (!editingRef.current) {
-          setLocusText(`${st.chrom}:${formatBpExact(st.startBp)}-${formatBpExact(st.endBp)}`);
+          const labelChrom = st.chrom === ALL_CHROMS_ID ? 'Genome' : st.chrom;
+          setLocusText(`${labelChrom}:${formatBpExact(st.startBp)}-${formatBpExact(st.endBp)}`);
         }
       }, 45);
     });
@@ -113,8 +126,34 @@ export const TopBar: React.FC = () => {
   };
 
   const handleChromChange = (newChrom: string) => {
+    if (newChrom === ALL_CHROMS_ID) {
+      const { totalLength } = buildChromSegments(chroms);
+      if (totalLength <= 0) {
+        setToast('Open a multi-chromosome track first to view the genome-wide map', 'error');
+        return;
+      }
+      sharedCamera.setChrom(ALL_CHROMS_ID, totalLength, true);
+      if (globalMatrixMode !== 'square') {
+        setGlobalMatrixMode('square');
+      }
+      return;
+    }
     const info = chroms.find((c) => c.name === newChrom);
     sharedCamera.setChrom(newChrom, info?.length ?? 10_000_000, true);
+  };
+
+  const toggleGenomeWide = () => {
+    if (chrom === ALL_CHROMS_ID) {
+      const target =
+        chroms.find((c) => c.name === lastSingleChromRef.current) ||
+        chroms.find((c) => c.name.toLowerCase() === 'chrx') ||
+        chroms[0];
+      if (target) {
+        sharedCamera.setChrom(target.name, target.length, true);
+      }
+    } else {
+      handleChromChange(ALL_CHROMS_ID);
+    }
   };
 
   const handleLocusSubmit = async (e: React.FormEvent) => {
@@ -223,23 +262,44 @@ export const TopBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Chromosome selector */}
-      <select
-        value={chrom}
-        onChange={(e) => handleChromChange(e.target.value)}
-        className="h-8 bg-slate-800 border border-slate-700 rounded-md px-2 py-0 text-xs leading-8 font-mono text-slate-100 focus:outline-none focus:border-sky-500 shrink-0"
-        title="Active chromosome"
-      >
-        {chroms.length === 0 ? (
-          <option value={chrom}>{chrom}</option>
-        ) : (
-          chroms.map((c) => (
-            <option key={c.name} value={c.name}>
-              {c.name}
-            </option>
-          ))
+      {/* Chromosome selector + 1-click Genome-Wide map toggle */}
+      <div className="flex items-center bg-slate-800 border border-slate-700 rounded-md overflow-hidden shrink-0">
+        <select
+          value={chrom}
+          onChange={(e) => handleChromChange(e.target.value)}
+          className="h-8 bg-slate-800 px-2 py-0 text-xs leading-8 font-mono text-slate-100 focus:outline-none"
+          title="Active chromosome or Genome-Wide map"
+        >
+          {chroms.length > 1 && <option value={ALL_CHROMS_ID}>All (Genome)</option>}
+          {chroms.length === 0 ? (
+            <option value={chrom}>{chrom}</option>
+          ) : (
+            chroms.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))
+          )}
+        </select>
+        {chroms.length > 1 && (
+          <button
+            onClick={toggleGenomeWide}
+            className={`h-8 px-2 flex items-center gap-1 border-l border-slate-700 text-xs transition-colors ${
+              chrom === ALL_CHROMS_ID
+                ? 'bg-sky-500/25 text-sky-200'
+                : 'text-slate-300 hover:bg-slate-700/80 hover:text-white'
+            }`}
+            title={
+              chrom === ALL_CHROMS_ID
+                ? 'Return to single-chromosome view'
+                : 'Switch to Genome-Wide (all chromosomes) Hi-C map'
+            }
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Genome</span>
+          </button>
         )}
-      </select>
+      </div>
 
       {/* Unified Locus + Consensus Gene Search */}
       <form

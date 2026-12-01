@@ -67,13 +67,24 @@ export class Tile2DCache {
     ty: number,
     norm: string,
     onLoaded: (tile: CachedTile) => void,
-    tileSize = 256
+    tileSize = 256,
+    chromLayout?: string
   ): void {
     const key = Tile2DCache.makeKey(trackId, chrom, resolution, tx, ty, norm);
     if (this.cache.has(key) || this.inFlight.has(key)) return;
 
     const controller = new AbortController();
-    const promise = fetchTile2D(trackId, chrom, resolution, tx, ty, norm, tileSize, controller.signal)
+    const promise = fetchTile2D(
+      trackId,
+      chrom,
+      resolution,
+      tx,
+      ty,
+      norm,
+      tileSize,
+      controller.signal,
+      chromLayout
+    )
       .then((res: Tile2DData) => {
         const entry: CachedTile = {
           key,

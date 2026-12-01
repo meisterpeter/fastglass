@@ -3,6 +3,15 @@ import type { ArcItem, IntervalItem, TrackMetadata } from '../types';
 export const DEMO_CHROM = 'chrX';
 export const DEMO_CHROM_LEN = 17_718_942;
 
+export const DEMO_GENOME_CHROMS: { name: string; length: number }[] = [
+  { name: 'chrI', length: 15_072_434 },
+  { name: 'chrII', length: 15_279_421 },
+  { name: 'chrIII', length: 13_783_801 },
+  { name: 'chrIV', length: 17_493_829 },
+  { name: 'chrV', length: 20_924_180 },
+  { name: 'chrX', length: 17_718_942 },
+];
+
 // Canonical 17 C. elegans chrX TAD boundaries (bp)
 export const DEMO_TAD_BOUNDS: [number, number, string][] = [
   [1, 3_085_000, 'TAD1'],
@@ -137,8 +146,8 @@ export function getDemoMetadata(demoId: string): TrackMetadata {
       path: demoId,
       format_id: 'mcool',
       track_kind: 'matrix2d',
-      chroms,
-      resolutions: [2000, 5000, 10000, 20000, 50000, 100000],
+      chroms: DEMO_GENOME_CHROMS,
+      resolutions: [2000, 5000, 10000, 20000, 50000, 100000, 250000, 500000],
       normalizations: ['balanced', 'oe', 'raw'],
       columns: [],
       default_column: null,
@@ -241,7 +250,7 @@ export function getDemoMetadata(demoId: string): TrackMetadata {
   throw new Error(`Unknown demo track: ${demoId}`);
 }
 
-/** Synthesize crisp 256×256 Float32 Hi-C tile for WT or Condensin-DC KO demo. */
+/** Synthesize crisp 256×256 Float32 Hi-C tile for WT or Condensin-DC KO demo (single chrom or __ALL__ genome-wide). */
 export function generateDemoTile2D(
   demoId: string,
   chrom: string,
@@ -254,12 +263,113 @@ export function generateDemoTile2D(
   const isKO = demoId === 'demo://ko_hic';
   const data = new Float32Array(tileSize * tileSize);
 
-  if (chrom.toLowerCase() !== 'chrx' && chrom.toLowerCase() !== 'x') {
+  if (chrom === '__ALL__') {
+    const segs: { name: string; idx: number; offset: number; length: number }[] = [];
+    let off = 0;
+    DEMO_GENOME_CHROMS.forEach((c, idx) => {
+      segs.push({ name: c.name, idx, offset: off, length: c.length });
+      off += c.length;
+    });
+    const totalLen = off;
+    const gx0 = tileX * tileSize * resolution;
+    const gy0 = tileY * tileSize * resolution;
+
+    const mapPos = (bp: number): { cIdx: number; local: number; len: number; isX: boolean } | null => {
+      if (bp < 0 || bp >= totalLen) return null;
+      for (const s of segs) {
+        if (bp < s.offset + s.length) {
+          return { cIdx: s.idx, local: bp - s.offset, len: s.length, isX: s.name === 'chrX' };
+        }
+      }
+      return null;
+    };
+
+    const xInfo = Array.from({ length: tileSize }, (_, i) => mapPos(gx0 + (i + 0.5) * resolution));
+    const yInfo = Array.from({ length: tileSize }, (_, i) => mapPos(gy0 + (i + 0.5) * resolution));
+
+    const seed = isKO ? 7717 : 3821;
+    const posVals: number[] = [];
+    let vmin = Infinity;
+    let vmax = -Infinity;
+
+    for (let r = 0; r < tileSize; r++) {
+      const yi = yInfo[r];
+      const rowOff = r * tileSize;
+      if (!yi) {
+        data.fill(NaN, rowOff, rowOff + tileSize);
+        continue;
+      }
+      for (let c = 0; c < tileSize; c++) {
+        const xi = xInfo[c];
+        if (!xi) {
+          data[rowOff + c] = NaN;
+          continue;
+        }
+        const gBinX = tileX * tileSize + c;
+        const gBinY = tileY * tileSize + r;
+        const loB = Math.min(gBinX, gBinY);
+        const hiB = Math.max(gBinX, gBinY);
+        const noise = 0.8 + 0.4 * hash2(loB, hiB, seed);
+
+        let val: number;
+        if (xi.cIdx === yi.cIdx) {
+          const distBp = Math.abs(xi.local - yi.local);
+          const expected = 0.22 / Math.pow(1 + distBp / 55_000, xi.isX && isKO ? 0.94 : 0.85);
+          // Autosomes have classic C. elegans arm-center-arm domain structure; chrX has 17 TADs
+          const fx = xi.local / xi.len;
+          const fy = yi.local / yi.len;
+          const armX = fx < 0.28 || fx > 0.72 ? -1 : 1;
+          const armY = fy < 0.28 || fy > 0.72 ? -1 : 1;
+          let struct = 1.0 + 0.35 * armX * armY;
+          if (xi.isX) {
+            const sameTad = getTadIndex(xi.local) === getTadIndex(yi.local);
+            struct = sameTad ? (isKO ? 1.15 : 2.35) : isKO ? 0.92 : 0.65;
+          }
+          val = norm === 'oe' ? struct * noise : expected * struct * noise;
+        } else {
+          // Realistic weaker trans inter-chromosomal background with slight arm-arm enrichment
+          const fx = xi.local / xi.len;
+          const fy = yi.local / yi.len;
+          const armX = fx < 0.28 || fx > 0.72 ? 1 : 0;
+          const armY = fy < 0.28 || fy > 0.72 ? 1 : 0;
+          const transBase = (xi.isX || yi.isX) ? (isKO ? 0.0012 : 0.00075) : 0.0014;
+          const armBoost = armX && armY ? 1.45 : 0.85;
+          val = norm === 'oe' ? armBoost * noise : transBase * armBoost * noise;
+        }
+        if (norm === 'raw') val *= 1200;
+        data[rowOff + c] = val;
+        if (val > 0) {
+          if (val < vmin) vmin = val;
+          if (val > vmax) vmax = val;
+          if (((r + c) & 3) === 0) posVals.push(val);
+        }
+      }
+    }
+    let p98 = 0.05;
+    if (posVals.length > 0) {
+      posVals.sort((a, b) => a - b);
+      p98 = posVals[Math.min(posVals.length - 1, Math.floor(posVals.length * 0.98))];
+    }
+    return {
+      data,
+      tileSize,
+      resolution,
+      min: Number.isFinite(vmin) ? vmin : 0,
+      max: Number.isFinite(vmax) ? vmax : 0,
+      p98,
+    };
+  }
+
+  const chromInfo = DEMO_GENOME_CHROMS.find(
+    (c) => c.name.toLowerCase() === chrom.toLowerCase() || c.name.slice(3).toLowerCase() === chrom.toLowerCase()
+  );
+  if (!chromInfo) {
     data.fill(NaN);
     return { data, tileSize, resolution, min: 0, max: 0, p98: 0 };
   }
-
-  const maxBin = Math.ceil(DEMO_CHROM_LEN / resolution);
+  const isChrX = chromInfo.name === 'chrX';
+  const chromLen = chromInfo.length;
+  const maxBin = Math.ceil(chromLen / resolution);
   const bx0 = tileX * tileSize;
   const by0 = tileY * tileSize;
 
@@ -319,21 +429,26 @@ export function generateDemoTile2D(
       // Expected distance-decay P(s)
       const expected = 0.24 / Math.pow(1 + distBp / 45_000, isKO ? 0.94 : 0.84);
 
-      // TAD insulation boost (strong in WT, largely dissolved in Condensin-DC KO)
-      const sameTad = xTad[c] === yTad[r];
+      // TAD insulation boost (strong in WT on chrX, arm-center structure on autosomes)
+      const sameTad = isChrX
+        ? xTad[c] === yTad[r]
+        : (gxBin * resolution / chromLen < 0.28 || gxBin * resolution / chromLen > 0.72) ===
+          (gyBin * resolution / chromLen < 0.28 || gyBin * resolution / chromLen > 0.72);
       const tadFactor = sameTad
-        ? isKO
+        ? isKO && isChrX
           ? 1.12
-          : 2.35
+          : isChrX
+            ? 2.35
+            : 1.45
         : distBp < 1_800_000
-          ? isKO
+          ? isKO && isChrX
             ? 0.96
-            : 0.68
+            : 0.72
           : 0.85;
 
-      // Focal rex-rex loops & architectural stripes (strong in WT, depleted in KO)
-      const rexPair = xRex[c] * yRex[r];
-      const rexStripe = (xRex[c] + yRex[r]) * (sameTad ? 0.22 : 0.04);
+      // Focal rex-rex loops & architectural stripes (chrX)
+      const rexPair = isChrX ? xRex[c] * yRex[r] : 0;
+      const rexStripe = isChrX ? (xRex[c] + yRex[r]) * (sameTad ? 0.22 : 0.04) : 0;
       const loopMult =
         1.0 +
         (isKO ? 0.35 : 5.8) * rexPair * (distBp > 80_000 && distBp < 4_500_000 ? 1.0 : 0.2) +

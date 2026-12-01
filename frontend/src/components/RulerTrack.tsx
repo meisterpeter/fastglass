@@ -1,11 +1,17 @@
 import React, { useEffect, useRef } from 'react';
-import { sharedCamera } from '../engine/camera';
+import { ALL_CHROMS_ID, buildChromSegments, sharedCamera } from '../engine/camera';
 import { drawRuler } from '../engine/canvas1d';
+import { useViewerStore } from '../store/useViewerStore';
 
 export const RulerTrack: React.FC = () => {
+  const chroms = useViewerStore((s) => s.chroms);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<{ active: boolean; lastX: number }>({ active: false, lastX: 0 });
+  const dragRef = useRef<{ active: boolean; lastX: number; moved: boolean }>({
+    active: false,
+    lastX: 0,
+    moved: false,
+  });
 
   useEffect(() => {
     const paint = () => {
@@ -14,7 +20,17 @@ export const RulerTrack: React.FC = () => {
       if (!el || !canvas) return;
       const rect = el.getBoundingClientRect();
       const cam = sharedCamera.get();
-      drawRuler(canvas, rect.width, rect.height, cam.chrom, cam.startBp, cam.endBp, cam.hoverBp);
+      const { segments } = buildChromSegments(useViewerStore.getState().chroms);
+      drawRuler(
+        canvas,
+        rect.width,
+        rect.height,
+        cam.chrom,
+        cam.startBp,
+        cam.endBp,
+        cam.hoverBp,
+        cam.chrom === ALL_CHROMS_ID ? segments : undefined
+      );
     };
 
     paint();
@@ -25,7 +41,7 @@ export const RulerTrack: React.FC = () => {
       unsub();
       ro.disconnect();
     };
-  }, []);
+  }, [chroms]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -43,7 +59,7 @@ export const RulerTrack: React.FC = () => {
   }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    dragRef.current = { active: true, lastX: e.clientX };
+    dragRef.current = { active: true, lastX: e.clientX, moved: false };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -51,6 +67,7 @@ export const RulerTrack: React.FC = () => {
     if (!rect || rect.width <= 0) return;
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.lastX;
+      if (Math.abs(dx) > 2) dragRef.current.moved = true;
       dragRef.current.lastX = e.clientX;
       sharedCamera.panByPixels(dx, rect.width);
       return;
@@ -60,8 +77,23 @@ export const RulerTrack: React.FC = () => {
     sharedCamera.setHover(cam.startBp + frac * (cam.endBp - cam.startBp), null);
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e: React.MouseEvent) => {
+    const wasClick = dragRef.current.active && !dragRef.current.moved;
     dragRef.current.active = false;
+    if (wasClick) {
+      const cam = sharedCamera.get();
+      if (cam.chrom === ALL_CHROMS_ID) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (rect && rect.width > 0) {
+          const bp = cam.startBp + ((e.clientX - rect.left) / rect.width) * (cam.endBp - cam.startBp);
+          const { segments } = buildChromSegments(useViewerStore.getState().chroms);
+          const hit = segments.find((s) => bp >= s.offset && bp < s.offset + s.length);
+          if (hit) {
+            sharedCamera.setChrom(hit.name, hit.length, true);
+          }
+        }
+      }
+    }
   };
 
   const handleMouseLeave = () => {

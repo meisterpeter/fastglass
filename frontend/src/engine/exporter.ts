@@ -1,5 +1,6 @@
 import type { ColormapId, TrackConfig } from '../types';
-import { formatBp, formatBpExact, sharedCamera } from './camera';
+import { useViewerStore } from '../store/useViewerStore';
+import { ALL_CHROMS_ID, buildChromSegments, formatBp, formatBpExact, sharedCamera } from './camera';
 import { drawRuler } from './canvas1d';
 import { getColormapLUT } from './colormaps';
 
@@ -154,12 +155,15 @@ export function exportViewPNG(tracks: TrackConfig[]): void {
   ctx.fillStyle = '#f8fafc';
   ctx.textBaseline = 'middle';
   const span = cam.endBp - cam.startBp;
-  const title = `FastGlass  ·  ${cam.chrom}:${formatBpExact(cam.startBp)}–${formatBpExact(cam.endBp)}  (${formatBp(span)})`;
+  const chromLabel = cam.chrom === ALL_CHROMS_ID ? 'Genome' : cam.chrom;
+  const title = `FastGlass  ·  ${chromLabel}:${formatBpExact(cam.startBp)}–${formatBpExact(cam.endBp)}  (${formatBp(span)})`;
   ctx.fillText(title, 12, headerH / 2);
 
   // Ruler
   const rulerCanvas = document.createElement('canvas');
-  drawRuler(rulerCanvas, width, rulerH, cam.chrom, cam.startBp, cam.endBp, null);
+  const segs =
+    cam.chrom === ALL_CHROMS_ID ? buildChromSegments(useViewerStore.getState().chroms).segments : undefined;
+  drawRuler(rulerCanvas, width, rulerH, cam.chrom, cam.startBp, cam.endBp, null, segs);
   ctx.drawImage(rulerCanvas, 0, headerH, width, rulerH);
 
   // Tracks
@@ -251,7 +255,8 @@ export function exportViewSVG(tracks: TrackConfig[]): void {
   body.push(`<rect x="0" y="0" width="${width}" height="${totalH}" fill="#070b14" />`);
   body.push(`<rect x="0" y="0" width="${width}" height="${headerH}" fill="#0f172a" />`);
   body.push(`<line x1="0" y1="${headerH}" x2="${width}" y2="${headerH}" stroke="#1e293b" stroke-width="1" />`);
-  const title = `FastGlass · ${cam.chrom}:${formatBpExact(cam.startBp)}–${formatBpExact(cam.endBp)} (${formatBp(span)})`;
+  const chromLabel = cam.chrom === ALL_CHROMS_ID ? 'Genome' : cam.chrom;
+  const title = `FastGlass · ${chromLabel}:${formatBpExact(cam.startBp)}–${formatBpExact(cam.endBp)} (${formatBp(span)})`;
   body.push(
     `<text x="12" y="${headerH / 2 + 4}" fill="#f8fafc" font-family="Inter, Arial, sans-serif" font-size="13" font-weight="600">${escapeXml(title)}</text>`
   );
@@ -262,16 +267,38 @@ export function exportViewSVG(tracks: TrackConfig[]): void {
   rulerGroup.push(
     `<line x1="0" y1="${headerH + rulerH}" x2="${width}" y2="${headerH + rulerH}" stroke="#334155" stroke-width="1" />`
   );
-  const step = pickNiceStep(span, width);
-  const firstTick = Math.ceil(cam.startBp / step) * step;
-  for (let bp = firstTick; bp <= cam.endBp; bp += step) {
-    const x = ((bp - cam.startBp) / span) * width;
-    rulerGroup.push(
-      `<line x1="${x.toFixed(1)}" y1="${headerH + rulerH - 8}" x2="${x.toFixed(1)}" y2="${headerH + rulerH}" stroke="#64748b" stroke-width="1" />`
-    );
-    rulerGroup.push(
-      `<text x="${Math.max(24, Math.min(width - 24, x)).toFixed(1)}" y="${headerH + 14}" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10.5">${escapeXml(formatBp(bp))}</text>`
-    );
+  if (cam.chrom === ALL_CHROMS_ID) {
+    const { segments } = buildChromSegments(useViewerStore.getState().chroms);
+    segments.forEach((seg, i) => {
+      const segEnd = seg.offset + seg.length;
+      if (segEnd <= cam.startBp || seg.offset >= cam.endBp) return;
+      const x0 = Math.max(0, ((seg.offset - cam.startBp) / span) * width);
+      const x1 = Math.min(width, ((segEnd - cam.startBp) / span) * width);
+      const bw = x1 - x0;
+      if (i % 2 === 0) {
+        rulerGroup.push(`<rect x="${x0.toFixed(1)}" y="${headerH}" width="${bw.toFixed(1)}" height="${rulerH}" fill="#1e293b" />`);
+      }
+      if (x0 > 0.5) {
+        rulerGroup.push(`<line x1="${x0.toFixed(1)}" y1="${headerH}" x2="${x0.toFixed(1)}" y2="${headerH + rulerH}" stroke="#475569" stroke-width="1" />`);
+      }
+      if (bw > 24) {
+        rulerGroup.push(
+          `<text x="${(x0 + bw * 0.5).toFixed(1)}" y="${headerH + 17}" text-anchor="middle" fill="#e2e8f0" font-family="monospace" font-size="10.5">${escapeXml(seg.name)}</text>`
+        );
+      }
+    });
+  } else {
+    const step = pickNiceStep(span, width);
+    const firstTick = Math.ceil(cam.startBp / step) * step;
+    for (let bp = firstTick; bp <= cam.endBp; bp += step) {
+      const x = ((bp - cam.startBp) / span) * width;
+      rulerGroup.push(
+        `<line x1="${x.toFixed(1)}" y1="${headerH + rulerH - 8}" x2="${x.toFixed(1)}" y2="${headerH + rulerH}" stroke="#64748b" stroke-width="1" />`
+      );
+      rulerGroup.push(
+        `<text x="${Math.max(24, Math.min(width - 24, x)).toFixed(1)}" y="${headerH + 14}" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="10.5">${escapeXml(formatBp(bp))}</text>`
+      );
+    }
   }
   body.push(`<g id="ruler">${rulerGroup.join('')}</g>`);
 

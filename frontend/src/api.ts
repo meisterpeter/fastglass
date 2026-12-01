@@ -199,11 +199,12 @@ export async function fetchTile2D(
   tileY: number,
   norm: string,
   tileSize = 256,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chromLayout?: string
 ): Promise<Tile2DData> {
   const mode = await getRuntimeMode();
   if (mode === 'browser' || trackId.startsWith('demo://') || trackId.startsWith('browser-')) {
-    return browserBackend.tile2d(trackId, chrom, resolution, tileX, tileY, norm, tileSize);
+    return browserBackend.tile2d(trackId, chrom, resolution, tileX, tileY, norm, tileSize, chromLayout);
   }
   const params = new URLSearchParams({
     chrom_x: chrom,
@@ -214,6 +215,7 @@ export async function fetchTile2D(
     tile_size: String(tileSize),
     norm,
   });
+  if (chromLayout) params.set('chrom_layout', chromLayout);
   const res = await fetch(`${BASE}/api/tracks/${encodeURIComponent(trackId)}/tile2d?${params}`, { signal });
   if (!res.ok) throw new Error(`Tile2D fetch failed: ${res.status}`);
   const buf = await res.arrayBuffer();
@@ -243,11 +245,12 @@ export async function fetchSignal1D(
   end: number,
   bins: number,
   column?: string | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chromLayout?: string
 ): Promise<Signal1DData> {
   const mode = await getRuntimeMode();
   if (mode === 'browser' || trackId.startsWith('demo://') || trackId.startsWith('browser-')) {
-    return browserBackend.signal1d(trackId, chrom, start, end, bins, column);
+    return browserBackend.signal1d(trackId, chrom, start, end, bins, column, chromLayout);
   }
   const params = new URLSearchParams({
     chrom,
@@ -256,6 +259,7 @@ export async function fetchSignal1D(
     bins: String(Math.max(16, Math.min(4096, Math.round(bins)))),
   });
   if (column) params.set('column', column);
+  if (chromLayout) params.set('chrom_layout', chromLayout);
   const res = await fetch(`${BASE}/api/tracks/${encodeURIComponent(trackId)}/signal1d?${params}`, { signal });
   if (!res.ok) throw new Error(`Signal1D fetch failed: ${res.status}`);
   const buf = await res.arrayBuffer();
@@ -284,11 +288,12 @@ export async function fetchFeatures1D(
   start: number,
   end: number,
   maxItems = 4000,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chromLayout?: string
 ): Promise<Features1DResponse> {
   const mode = await getRuntimeMode();
   if (mode === 'browser' || trackId.startsWith('demo://') || trackId.startsWith('browser-')) {
-    return browserBackend.features1d(trackId, chrom, start, end, maxItems);
+    return browserBackend.features1d(trackId, chrom, start, end, maxItems, chromLayout);
   }
   const params = new URLSearchParams({
     chrom,
@@ -296,6 +301,7 @@ export async function fetchFeatures1D(
     end: String(Math.max(1, Math.ceil(end))),
     max_items: String(maxItems),
   });
+  if (chromLayout) params.set('chrom_layout', chromLayout);
   const res = await fetch(`${BASE}/api/tracks/${encodeURIComponent(trackId)}/features1d?${params}`, { signal });
   if (!res.ok) throw new Error(`Features1D fetch failed: ${res.status}`);
   return res.json();
@@ -307,11 +313,12 @@ export async function fetchFeatures2D(
   start: number,
   end: number,
   maxItems = 4000,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chromLayout?: string
 ): Promise<{ items: ArcItem[] }> {
   const mode = await getRuntimeMode();
   if (mode === 'browser' || trackId.startsWith('demo://') || trackId.startsWith('browser-')) {
-    return browserBackend.features2d(trackId, chrom, start, end, maxItems);
+    return browserBackend.features2d(trackId, chrom, start, end, maxItems, chromLayout);
   }
   const params = new URLSearchParams({
     chrom_x: chrom,
@@ -322,6 +329,7 @@ export async function fetchFeatures2D(
     end_y: String(Math.max(1, Math.ceil(end))),
     max_items: String(maxItems),
   });
+  if (chromLayout) params.set('chrom_layout', chromLayout);
   const res = await fetch(`${BASE}/api/tracks/${encodeURIComponent(trackId)}/features2d?${params}`, { signal });
   if (!res.ok) throw new Error(`Features2D fetch failed: ${res.status}`);
   return res.json();

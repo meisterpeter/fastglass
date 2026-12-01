@@ -15,9 +15,15 @@ import {
   type Features1DResponse,
   type Signal1DData,
 } from '../api';
-import { sharedCamera } from '../engine/camera';
+import {
+  ALL_CHROMS_ID,
+  buildChromSegments,
+  serializeChromLayout,
+  sharedCamera,
+} from '../engine/camera';
 import {
   drawArcTrack,
+  drawChromDividers1D,
   drawGeneTrack,
   drawIntervalTrack,
   drawSignalTrack,
@@ -119,6 +125,11 @@ export const OneDTrack: React.FC<Props> = ({
         hasRgb: cfg.meta.has_rgb,
       });
     }
+
+    if (cam.chrom === ALL_CHROMS_ID) {
+      const { segments } = buildChromSegments(useViewerStore.getState().chroms);
+      drawChromDividers1D(canvas, w, h, cam.startBp, cam.endBp, segments);
+    }
   };
 
   // Data fetching + camera subscriptions
@@ -132,6 +143,8 @@ export const OneDTrack: React.FC<Props> = ({
       if (!el || !cfg.visible) return;
       const width = Math.max(120, Math.round(el.getBoundingClientRect().width));
       const cam = sharedCamera.get();
+      const layoutStr =
+        cam.chrom === ALL_CHROMS_ID ? serializeChromLayout(useViewerStore.getState().chroms) : undefined;
 
       controller.abort();
       controller = new AbortController();
@@ -139,14 +152,14 @@ export const OneDTrack: React.FC<Props> = ({
 
       if (cfg.meta.track_kind === 'signal1d') {
         const bins = Math.min(2048, Math.max(128, Math.round(width)));
-        fetchSignal1D(cfg.trackId, cam.chrom, cam.startBp, cam.endBp, bins, cfg.column, sig)
+        fetchSignal1D(cfg.trackId, cam.chrom, cam.startBp, cam.endBp, bins, cfg.column, sig, layoutStr)
           .then((data) => {
             signalRef.current = { start: cam.startBp, end: cam.endBp, chrom: cam.chrom, data };
             paintRef.current();
           })
           .catch(() => {});
       } else {
-        fetchFeatures1D(cfg.trackId, cam.chrom, cam.startBp, cam.endBp, 4500, sig)
+        fetchFeatures1D(cfg.trackId, cam.chrom, cam.startBp, cam.endBp, 4500, sig, layoutStr)
           .then((res) => {
             featRef.current = res;
             paintRef.current();

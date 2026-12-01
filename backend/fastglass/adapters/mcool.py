@@ -179,6 +179,155 @@ class McoolAdapter:
         cnt = grp["pixels"]["count"][p0:p1][mask].astype(np.float64)
         return b1[mask].astype(np.int64), b2[mask].astype(np.int64), cnt
 
+    def _tile_2d_genome(
+        self,
+        res: int,
+        tile_x: int,
+        tile_y: int,
+        tile_size: int,
+        norm: str,
+        chrom_layout: list[tuple[str, int]] | None = None,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Render a genome-wide (cis + trans) 2D tile in cumulative genome base-pair coordinates."""
+        grp = self._group(res)
+        layout = chrom_layout if chrom_layout else [(c, self.chrom_lengths[c]) for c in self.chrom_names]
+
+        # Build cumulative genome segments
+        segs: list[tuple[str, int, int]] = []  # (chrom_name, offset_bp, length_bp)
+        offset = 0
+        for cname, clen in layout:
+            segs.append((cname, offset, int(clen)))
+            offset += int(clen)
+        total_len = offset
+
+        gx0_bp = tile_x * tile_size * res
+        gx1_bp = gx0_bp + tile_size * res
+        gy0_bp = tile_y * tile_size * res
+        gy1_bp = gy0_bp + tile_size * res
+
+        mat = np.zeros((tile_size, tile_size), dtype=np.float32)
+        if gx0_bp >= total_len or gy0_bp >= total_len:
+            mat[:] = np.nan
+            return mat, {"resolution": res, "min": 0.0, "max": 0.0, "p98": 0.0}
+
+        max_valid_col = min(tile_size, int(np.ceil((total_len - gx0_bp) / res)))
+        max_valid_row = min(tile_size, int(np.ceil((total_len - gy0_bp) / res)))
+        if max_valid_col < tile_size:
+            mat[:, max(0, max_valid_col) :] = np.nan
+        if max_valid_row < tile_size:
+            mat[max(0, max_valid_row) :, :] = np.nan
+
+        weight_col = None
+        if norm in ("balanced", "oe"):
+            weight_col = "weight"
+        elif norm != "raw" and norm in grp["bins"]:
+            weight_col = norm
+
+        x_segs = [s for s in segs if (s[1] + s[2]) > gx0_bp and s[1] < gx1_bp]
+        y_segs = [s for s in segs if (s[1] + s[2]) > gy0_bp and s[1] < gy1_bp]
+
+        for cx_req, ox, len_x in x_segs:
+            res_cx = resolve_chrom(cx_req, self.chrom_names)
+            px0 = max(0, (ox - gx0_bp) // res)
+            px1 = min(tile_size, int(np.ceil((ox + len_x - gx0_bp) / res)))
+            if px1 <= px0:
+                continue
+            if res_cx is None:
+                mat[:, px0:px1] = np.nan
+                continue
+            bx0, bx1 = self._get_chrom_bin_range(res, res_cx)
+            nx_chrom = bx1 - bx0
+            lc0 = max(0, (gx0_bp + px0 * res - ox) // res)
+            lc1 = min(nx_chrom, lc0 + (px1 - px0))
+            width_bins = lc1 - lc0
+            if width_bins <= 0:
+                continue
+            px1 = px0 + width_bins
+            gx_b0, gx_b1 = bx0 + lc0, bx0 + lc1
+            wx = self._get_weights(res, res_cx, weight_col) if weight_col else None
+
+            for cy_req, oy, len_y in y_segs:
+                res_cy = resolve_chrom(cy_req, self.chrom_names)
+                py0 = max(0, (oy - gy0_bp) // res)
+                py1 = min(tile_size, int(np.ceil((oy + len_y - gy0_bp) / res)))
+                if py1 <= py0:
+                    continue
+                if res_cy is None:
+                    mat[py0:py1, px0:px1] = np.nan
+                    continue
+                by0, by1 = self._get_chrom_bin_range(res, res_cy)
+                ny_chrom = by1 - by0
+                lr0 = max(0, (gy0_bp + py0 * res - oy) // res)
+                lr1 = min(ny_chrom, lr0 + (py1 - py0))
+                height_bins = lr1 - lr0
+                if height_bins <= 0:
+                    continue
+                py1 = py0 + height_bins
+                gy_b0, gy_b1 = by0 + lr0, by0 + lr1
+                wy = self._get_weights(res, res_cy, weight_col) if weight_col else None
+
+                sub = mat[py0:py1, px0:px1]
+                if wx is not None:
+                    bad_x = ~np.isfinite(wx[lc0:lc1])
+                    if np.any(bad_x):
+                        sub[:, bad_x] = np.nan
+                if wy is not None:
+                    bad_y = ~np.isfinite(wy[lr0:lr1])
+                    if np.any(bad_y):
+                        sub[bad_y, :] = np.nan
+
+                def apply_w(r_g: np.ndarray, c_g: np.ndarray, cnt: np.ndarray, transposed: bool) -> np.ndarray:
+                    if wx is None or wy is None:
+                        return cnt
+                    if not transposed:
+                        return cnt * wy[r_g - by0] * wx[c_g - bx0]
+                    return cnt * wx[r_g - bx0] * wy[c_g - by0]
+
+                # Direct upper-triangle pixels where bin1 in Y and bin2 in X
+                if gy_b0 < gx_b1:
+                    r1, c1, v1 = self._read_rect_upper(grp, gy_b0, gy_b1, gx_b0, gx_b1)
+                    if len(v1) > 0:
+                        val1 = apply_w(r1, c1, v1, transposed=False)
+                        good = np.isfinite(val1)
+                        if np.any(good):
+                            sub[r1[good] - gy_b0, c1[good] - gx_b0] = val1[good].astype(np.float32)
+
+                # Transposed upper-triangle pixels where bin1 in X and bin2 in Y
+                if gx_b0 < gy_b1:
+                    r2, c2, v2 = self._read_rect_upper(grp, gx_b0, gx_b1, gy_b0, gy_b1)
+                    if len(v2) > 0:
+                        off = r2 != c2
+                        if np.any(off):
+                            r2, c2, v2 = r2[off], c2[off], v2[off]
+                            val2 = apply_w(r2, c2, v2, transposed=True)
+                            good = np.isfinite(val2)
+                            if np.any(good):
+                                sub[c2[good] - gy_b0, r2[good] - gx_b0] = val2[good].astype(np.float32)
+
+                if norm == "oe":
+                    if res_cx == res_cy:
+                        expected = self._get_expected(res, res_cx)
+                        rows = np.arange(lr0, lr1, dtype=np.int64)[:, None]
+                        cols = np.arange(lc0, lc1, dtype=np.int64)[None, :]
+                        exp_patch = expected[np.abs(cols - rows)]
+                        with np.errstate(divide="ignore", invalid="ignore"):
+                            sub[:] = (sub / exp_patch).astype(np.float32)
+                    else:
+                        fin = sub[np.isfinite(sub) & (sub > 0)]
+                        mean_trans = float(np.mean(fin)) if len(fin) > 0 else 1.0
+                        if mean_trans > 0:
+                            with np.errstate(divide="ignore", invalid="ignore"):
+                                sub[:] = (sub / mean_trans).astype(np.float32)
+
+        finite_pos = mat[np.isfinite(mat) & (mat > 0)]
+        if len(finite_pos) > 0:
+            vmin = float(np.min(finite_pos))
+            vmax = float(np.max(finite_pos))
+            p98 = float(np.percentile(finite_pos, 98))
+        else:
+            vmin, vmax, p98 = 0.0, 0.0, 0.0
+        return mat, {"resolution": res, "min": vmin, "max": vmax, "p98": p98}
+
     def tile_2d(
         self,
         chrom_x: str,
@@ -188,9 +337,12 @@ class McoolAdapter:
         tile_y: int,
         tile_size: int = 256,
         norm: str = "balanced",
+        chrom_layout: list[tuple[str, int]] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         with self._lock:
             res = self._nearest_resolution(resolution)
+            if chrom_x == "__ALL__" or chrom_y == "__ALL__":
+                return self._tile_2d_genome(res, tile_x, tile_y, tile_size, norm, chrom_layout=chrom_layout)
             grp = self._group(res)
             res_cx = resolve_chrom(chrom_x, self.chrom_names)
             res_cy = resolve_chrom(chrom_y, self.chrom_names)

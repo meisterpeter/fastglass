@@ -1216,30 +1216,194 @@ export const browserBackend = {
     }
   },
 
-  async tile2d(trackId: string, chrom: string, res: number, tx: number, ty: number, norm: string, tileSize: number) {
+  async tile2d(
+    trackId: string,
+    chrom: string,
+    res: number,
+    tx: number,
+    ty: number,
+    norm: string,
+    tileSize: number,
+    _chromLayout?: string
+  ) {
     const rec = tracks.get(trackId);
     if (!rec?.tile2d) throw new Error(`Track ${trackId} has no 2D matrix tiles`);
     return rec.tile2d(chrom, res, tx, ty, norm, tileSize);
   },
 
-  async signal1d(trackId: string, chrom: string, start: number, end: number, bins: number, column?: string | null) {
+  async signal1d(
+    trackId: string,
+    chrom: string,
+    start: number,
+    end: number,
+    bins: number,
+    column?: string | null,
+    chromLayout?: string
+  ) {
     const rec = tracks.get(trackId);
     if (!rec?.signal1d) throw new Error(`Track ${trackId} has no 1D signal`);
-    return rec.signal1d(chrom, start, end, bins, column);
+    if (chrom !== '__ALL__') {
+      return rec.signal1d(chrom, start, end, bins, column);
+    }
+    const layout = parseLayoutStr(chromLayout, rec.meta.chroms);
+    const mean = new Float32Array(bins).fill(NaN);
+    const min = new Float32Array(bins).fill(NaN);
+    const max = new Float32Array(bins).fill(NaN);
+    const span = Math.max(1, end - start);
+    let offset = 0;
+    let sigMin = Infinity;
+    let sigMax = -Infinity;
+    for (const c of layout) {
+      const segS = offset;
+      const segE = offset + c.length;
+      offset = segE;
+      const ovS = Math.max(start, segS);
+      const ovE = Math.min(end, segE);
+      if (ovE <= ovS) continue;
+      const b0 = Math.max(0, Math.min(bins - 1, Math.floor(((ovS - start) / span) * bins)));
+      const b1 = Math.max(b0 + 1, Math.min(bins, Math.ceil(((ovE - start) / span) * bins)));
+      const subBins = b1 - b0;
+      const sub = await rec.signal1d(c.name, ovS - segS, ovE - segS, subBins, column);
+      for (let i = 0; i < subBins; i++) {
+        mean[b0 + i] = sub.mean[i];
+        min[b0 + i] = sub.min[i];
+        max[b0 + i] = sub.max[i];
+        if (Number.isFinite(sub.min[i]) && sub.min[i] < sigMin) sigMin = sub.min[i];
+        if (Number.isFinite(sub.max[i]) && sub.max[i] > sigMax) sigMax = sub.max[i];
+      }
+    }
+    return {
+      mean,
+      min,
+      max,
+      bins,
+      sigMin: Number.isFinite(sigMin) ? sigMin : 0,
+      sigMax: Number.isFinite(sigMax) ? sigMax : 1,
+    };
   },
 
-  async features1d(trackId: string, chrom: string, start: number, end: number, maxItems: number) {
+  async features1d(
+    trackId: string,
+    chrom: string,
+    start: number,
+    end: number,
+    maxItems: number,
+    chromLayout?: string
+  ) {
     const rec = tracks.get(trackId);
     if (!rec?.features1d) return { mode: 'intervals' as const, items: [] };
-    return rec.features1d(chrom, start, end, maxItems);
+    if (chrom !== '__ALL__') {
+      return rec.features1d(chrom, start, end, maxItems);
+    }
+    const layout = parseLayoutStr(chromLayout, rec.meta.chroms);
+    const overlapping: { name: string; segS: number; qs: number; qe: number }[] = [];
+    let offset = 0;
+    for (const c of layout) {
+      const segS = offset;
+      const segE = offset + c.length;
+      offset = segE;
+      if (segE > start && segS < end) {
+        overlapping.push({
+          name: c.name,
+          segS,
+          qs: Math.max(start, segS) - segS,
+          qe: Math.min(end, segE) - segS,
+        });
+      }
+    }
+    if (overlapping.length === 0) return { mode: 'intervals' as const, items: [], total: 0 };
+    // Avoid hammering UCSC API across 24 chromosomes when zoomed all the way out
+    if (trackId.startsWith('genome-') && overlapping.length > 3 && end - start > 25_000_000) {
+      return { mode: 'genes' as const, items: [], total: 0 };
+    }
+    const perCap = Math.max(50, Math.floor(maxItems / overlapping.length));
+    const allItems: (IntervalItem | GeneItem | ArcItem)[] = [];
+    let mode: 'intervals' | 'genes' | 'arcs' = 'intervals';
+    let total = 0;
+    for (const seg of overlapping) {
+      const res = await rec.features1d(seg.name, seg.qs, seg.qe, perCap);
+      mode = res.mode;
+      total += res.total ?? res.items.length;
+      for (const it of res.items) {
+        if ('start1' in it) {
+          allItems.push({
+            ...it,
+            start1: it.start1 + seg.segS,
+            end1: it.end1 + seg.segS,
+            start2: it.start2 + seg.segS,
+            end2: it.end2 + seg.segS,
+          });
+        } else if ('exons' in it) {
+          allItems.push({
+            ...it,
+            start: it.start + seg.segS,
+            end: it.end + seg.segS,
+            cdsStart: typeof it.cdsStart === 'number' ? it.cdsStart + seg.segS : undefined,
+            cdsEnd: typeof it.cdsEnd === 'number' ? it.cdsEnd + seg.segS : undefined,
+            exons: it.exons.map(([a, b]) => [a + seg.segS, b + seg.segS] as [number, number]),
+          });
+        } else {
+          allItems.push({
+            ...it,
+            start: it.start + seg.segS,
+            end: it.end + seg.segS,
+          });
+        }
+      }
+    }
+    return { mode, items: allItems.slice(0, maxItems), total };
   },
 
-  async features2d(trackId: string, chrom: string, start: number, end: number, maxItems: number) {
+  async features2d(
+    trackId: string,
+    chrom: string,
+    start: number,
+    end: number,
+    maxItems: number,
+    chromLayout?: string
+  ) {
     const rec = tracks.get(trackId);
     if (!rec?.features2d) return { items: [] };
-    return rec.features2d(chrom, start, end, maxItems);
+    if (chrom !== '__ALL__') {
+      return rec.features2d(chrom, start, end, maxItems);
+    }
+    const layout = parseLayoutStr(chromLayout, rec.meta.chroms);
+    const out: ArcItem[] = [];
+    let offset = 0;
+    for (const c of layout) {
+      const segS = offset;
+      const segE = offset + c.length;
+      offset = segE;
+      if (segE <= start || segS >= end) continue;
+      const qs = Math.max(start, segS) - segS;
+      const qe = Math.min(end, segE) - segS;
+      const res = await rec.features2d(c.name, qs, qe, Math.max(100, Math.floor(maxItems / Math.max(1, layout.length))));
+      for (const it of res.items) {
+        out.push({
+          ...it,
+          start1: it.start1 + segS,
+          end1: it.end1 + segS,
+          start2: it.start2 + segS,
+          end2: it.end2 + segS,
+        });
+      }
+    }
+    return { items: out.slice(0, maxItems) };
   },
 };
+
+function parseLayoutStr(raw: string | undefined, fallback: ChromInfo[]): ChromInfo[] {
+  if (!raw) return fallback;
+  const out: ChromInfo[] = [];
+  for (const part of raw.split(',')) {
+    const idx = part.lastIndexOf(':');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const length = Number(part.slice(idx + 1));
+    if (name && Number.isFinite(length) && length > 0) out.push({ name, length });
+  }
+  return out.length > 0 ? out : fallback;
+}
 
 function parseTextTrack(name: string, path: string, text: string): BrowserTrackRecord {
   const base = name.toLowerCase().endsWith('.gz') ? name.slice(0, -3).toLowerCase() : name.toLowerCase();

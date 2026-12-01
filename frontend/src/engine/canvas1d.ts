@@ -1,6 +1,6 @@
 import type { Signal1DData } from '../api';
 import type { ArcItem, BedStyle, GeneItem, IntervalItem, MatrixMode, SignalStyle } from '../types';
-import { formatBp } from './camera';
+import { ALL_CHROMS_ID, formatBp, genomeBpToChrom, type ChromSegment } from './camera';
 
 export function setupHiDPI(
   canvas: HTMLCanvasElement,
@@ -38,7 +38,8 @@ export function drawRuler(
   chrom: string,
   startBp: number,
   endBp: number,
-  hoverBp: number | null
+  hoverBp: number | null,
+  segments?: ChromSegment[]
 ): void {
   const ctx = setupHiDPI(canvas, width, height);
   if (!ctx) return;
@@ -47,9 +48,6 @@ export function drawRuler(
   ctx.fillRect(0, 0, width, height);
 
   const span = Math.max(1, endBp - startBp);
-  const step = pickNiceStep(span, width);
-  const firstTick = Math.ceil(startBp / step) * step;
-
   ctx.strokeStyle = '#334155';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -58,36 +56,69 @@ export function drawRuler(
   ctx.stroke();
 
   ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.fillStyle = '#94a3b8';
   ctx.textBaseline = 'top';
 
-  const spanLabel = `${chrom} · ${formatBp(span)}`;
+  const isGenomeWide = chrom === ALL_CHROMS_ID && segments && segments.length > 0;
+  const spanLabel = `${isGenomeWide ? 'Genome' : chrom} · ${formatBp(span)}`;
   const sw = ctx.measureText(spanLabel).width + 14;
   const badgeLeft = width - sw - 6;
 
-  for (let bp = firstTick; bp <= endBp; bp += step) {
-    const x = ((bp - startBp) / span) * width;
-    ctx.strokeStyle = '#475569';
-    ctx.beginPath();
-    ctx.moveTo(x + 0.5, height - 8);
-    ctx.lineTo(x + 0.5, height);
-    ctx.stroke();
+  if (isGenomeWide && segments) {
+    // Alternating chromosome bands & clickable chromosome names
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const segEnd = seg.offset + seg.length;
+      if (segEnd <= startBp || seg.offset >= endBp) continue;
+      const x0 = Math.max(0, ((seg.offset - startBp) / span) * width);
+      const x1 = Math.min(width, ((segEnd - startBp) / span) * width);
+      const bw = x1 - x0;
 
-    // Minor half-tick
-    const halfX = ((bp - step * 0.5 - startBp) / span) * width;
-    if (halfX >= 0 && halfX <= width) {
-      ctx.strokeStyle = '#334155';
-      ctx.beginPath();
-      ctx.moveTo(halfX + 0.5, height - 4);
-      ctx.lineTo(halfX + 0.5, height);
-      ctx.stroke();
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(30, 41, 59, 0.72)' : 'rgba(15, 23, 42, 0.95)';
+      ctx.fillRect(x0, 0, bw, height - 1);
+
+      if (x0 > 0.5) {
+        ctx.strokeStyle = '#475569';
+        ctx.beginPath();
+        ctx.moveTo(x0 + 0.5, 0);
+        ctx.lineTo(x0 + 0.5, height);
+        ctx.stroke();
+      }
+
+      const tw = ctx.measureText(seg.name).width;
+      const cx = x0 + bw * 0.5;
+      if (bw > tw + 6 && cx + tw * 0.5 < badgeLeft - 6) {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(seg.name, cx - tw * 0.5, 6);
+      }
     }
+  } else {
+    const step = pickNiceStep(span, width);
+    const firstTick = Math.ceil(startBp / step) * step;
+    ctx.fillStyle = '#94a3b8';
 
-    const label = formatBp(bp);
-    const tw = ctx.measureText(label).width;
-    const lx = Math.max(4, Math.min(width - tw - 4, x - tw / 2));
-    if (lx + tw < badgeLeft - 6) {
-      ctx.fillText(label, lx, 6);
+    for (let bp = firstTick; bp <= endBp; bp += step) {
+      const x = ((bp - startBp) / span) * width;
+      ctx.strokeStyle = '#475569';
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, height - 8);
+      ctx.lineTo(x + 0.5, height);
+      ctx.stroke();
+
+      const halfX = ((bp - step * 0.5 - startBp) / span) * width;
+      if (halfX >= 0 && halfX <= width) {
+        ctx.strokeStyle = '#334155';
+        ctx.beginPath();
+        ctx.moveTo(halfX + 0.5, height - 4);
+        ctx.lineTo(halfX + 0.5, height);
+        ctx.stroke();
+      }
+
+      const label = formatBp(bp);
+      const tw = ctx.measureText(label).width;
+      const lx = Math.max(4, Math.min(width - tw - 4, x - tw / 2));
+      if (lx + tw < badgeLeft - 6) {
+        ctx.fillText(label, lx, 6);
+      }
     }
   }
 
@@ -106,7 +137,8 @@ export function drawRuler(
     ctx.lineTo(hx + 0.5, height);
     ctx.stroke();
 
-    const hl = formatBp(hoverBp);
+    const mapped = isGenomeWide && segments ? genomeBpToChrom(hoverBp, segments) : null;
+    const hl = mapped ? `${mapped.chrom}:${formatBp(mapped.localBp)}` : formatBp(hoverBp);
     const hw = ctx.measureText(hl).width + 10;
     const bx = Math.max(2, Math.min(width - hw - 2, hx - hw / 2));
     ctx.fillStyle = '#0284c7';
@@ -566,6 +598,34 @@ export interface SplitOverlayInfo {
   lowerLabel: string;
 }
 
+export function drawChromDividers1D(
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+  startBp: number,
+  endBp: number,
+  segments?: ChromSegment[]
+): void {
+  if (!segments || segments.length <= 1) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const span = Math.max(1, endBp - startBp);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  for (let i = 1; i < segments.length; i++) {
+    const bp = segments[i].offset;
+    if (bp <= startBp || bp >= endBp) continue;
+    const x = ((bp - startBp) / span) * width;
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, height);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawHeatmapOverlays(
   canvas: HTMLCanvasElement,
   width: number,
@@ -576,13 +636,50 @@ export function drawHeatmapOverlays(
   overlays: OverlayLayer[],
   hoverBp: number | null,
   hoverBp2: number | null,
-  splitInfo?: SplitOverlayInfo | null
+  splitInfo?: SplitOverlayInfo | null,
+  segments?: ChromSegment[]
 ): void {
   const ctx = setupHiDPI(canvas, width, height);
   if (!ctx) return;
 
   ctx.clearRect(0, 0, width, height);
   const span = Math.max(1, endBp - startBp);
+
+  // Subtle chromosome boundary gridlines in Genome-Wide mode
+  if (segments && segments.length > 1) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+    ctx.lineWidth = 1;
+    if (mode === 'square') {
+      ctx.setLineDash([3, 3]);
+      for (let i = 1; i < segments.length; i++) {
+        const bp = segments[i].offset;
+        if (bp <= startBp || bp >= endBp) continue;
+        const fx = ((bp - startBp) / span) * width;
+        const fy = ((bp - startBp) / span) * height;
+        ctx.beginPath();
+        ctx.moveTo(fx + 0.5, 0);
+        ctx.lineTo(fx + 0.5, height);
+        ctx.moveTo(0, fy + 0.5);
+        ctx.lineTo(width, fy + 0.5);
+        ctx.stroke();
+      }
+    } else {
+      // 45-degree chromosome boundary lines radiating up-left & up-right from diagonal
+      ctx.setLineDash([4, 3]);
+      for (let i = 1; i < segments.length; i++) {
+        const bp = segments[i].offset;
+        const xDiag = ((bp - startBp) / span) * width;
+        ctx.beginPath();
+        ctx.moveTo(xDiag, height);
+        ctx.lineTo(xDiag - height, 0);
+        ctx.moveTo(xDiag, height);
+        ctx.lineTo(xDiag + height, 0);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
 
   // Diagonal divider + corner labels for Split Upper/Lower comparison
   if (splitInfo && mode === 'square') {

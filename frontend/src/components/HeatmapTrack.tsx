@@ -12,7 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import { fetchFeatures2D } from '../api';
-import { formatBp, sharedCamera } from '../engine/camera';
+import {
+  ALL_CHROMS_ID,
+  buildChromSegments,
+  formatBp,
+  genomeBpToChrom,
+  serializeChromLayout,
+  sharedCamera,
+} from '../engine/camera';
 import { drawHeatmapOverlays, type OverlayLayer } from '../engine/canvas1d';
 import { COLORMAP_LIST, getColormapGradientCSS } from '../engine/colormaps';
 import { sharedTileCache, type CachedTile } from '../engine/tileCache';
@@ -159,6 +166,11 @@ export const HeatmapTrack: React.FC<Props> = ({
     const targetTilesB: CachedTile[] = [];
     let missingAny = false;
 
+    const storeChroms = useViewerStore.getState().chroms;
+    const isGenome = cam.chrom === ALL_CHROMS_ID;
+    const chromLayoutStr = isGenome ? serializeChromLayout(storeChroms) : undefined;
+    const { segments } = isGenome ? buildChromSegments(storeChroms) : { segments: undefined };
+
     const normB =
       partnerTrack && !partnerTrack.meta.normalizations.includes(cfg.norm)
         ? partnerTrack.meta.normalizations[0] || 'raw'
@@ -178,7 +190,8 @@ export const HeatmapTrack: React.FC<Props> = ({
           ty,
           cfg.norm,
           () => requestAnimationFrame(() => renderNowRef.current()),
-          TILE_SIZE
+          TILE_SIZE,
+          chromLayoutStr
         );
       }
 
@@ -197,7 +210,8 @@ export const HeatmapTrack: React.FC<Props> = ({
             ty,
             normB,
             () => requestAnimationFrame(() => renderNowRef.current()),
-            TILE_SIZE
+            TILE_SIZE,
+            chromLayoutStr
           );
         }
       }
@@ -305,7 +319,8 @@ export const HeatmapTrack: React.FC<Props> = ({
       overlaysRef.current,
       cam.hoverBp,
       cam.hoverBp2,
-      splitInfo
+      splitInfo,
+      segments
     );
   };
 
@@ -369,6 +384,8 @@ export const HeatmapTrack: React.FC<Props> = ({
         return;
       }
       const cam = sharedCamera.get();
+      const layoutStr =
+        cam.chrom === ALL_CHROMS_ID ? serializeChromLayout(useViewerStore.getState().chroms) : undefined;
       Promise.all(
         activeOv.map(async (ov) => {
           try {
@@ -378,7 +395,8 @@ export const HeatmapTrack: React.FC<Props> = ({
               cam.startBp,
               cam.endBp,
               3000,
-              controller.signal
+              controller.signal,
+              layoutStr
             );
             return { color: ov.overlayColor, items: res.items };
           } catch {
@@ -441,6 +459,22 @@ export const HeatmapTrack: React.FC<Props> = ({
     const y = e.clientY - rect.top;
     const effMode = track.compareMode === 'split' ? 'square' : track.matrixMode;
 
+    const formatHoverPair = (a: number, b: number, sepSym: string) => {
+      if (cam.chrom === ALL_CHROMS_ID) {
+        const { segments } = buildChromSegments(useViewerStore.getState().chroms);
+        const m1 = genomeBpToChrom(a, segments);
+        const m2 = genomeBpToChrom(b, segments);
+        if (m1 && m2) {
+          const tail =
+            m1.chrom === m2.chrom
+              ? `(Δ ${formatBp(Math.abs(m2.localBp - m1.localBp))})`
+              : '(trans)';
+          return `${m1.chrom}:${formatBp(m1.localBp)} ${sepSym} ${m2.chrom}:${formatBp(m2.localBp)} ${tail}`;
+        }
+      }
+      return `${formatBp(a)} ${sepSym} ${formatBp(b)} (Δ ${formatBp(Math.abs(b - a))})`;
+    };
+
     if (effMode === 'triangle') {
       const mid = cam.startBp + (x / rect.width) * span;
       const upPx = Math.max(0, rect.height - y);
@@ -448,12 +482,12 @@ export const HeatmapTrack: React.FC<Props> = ({
       const g1 = mid - 0.5 * sep;
       const g2 = mid + 0.5 * sep;
       sharedCamera.setHover(g1, g2);
-      setHoverInfo(`${formatBp(g1)} ↔ ${formatBp(g2)} (Δ ${formatBp(sep)})`);
+      setHoverInfo(formatHoverPair(g1, g2, '↔'));
     } else {
       const g1 = cam.startBp + (x / rect.width) * span;
       const g2 = cam.startBp + (y / rect.height) * span;
       sharedCamera.setHover(g1, g2);
-      setHoverInfo(`${formatBp(g1)} × ${formatBp(g2)} (Δ ${formatBp(Math.abs(g2 - g1))})`);
+      setHoverInfo(formatHoverPair(g1, g2, '×'));
     }
   };
 

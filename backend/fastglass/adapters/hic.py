@@ -273,9 +273,12 @@ class HicAdapter:
         tile_y: int,
         tile_size: int = 256,
         norm: str = "NONE",
+        chrom_layout: list[tuple[str, int]] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         with self._lock:
             res = self._nearest_resolution(resolution)
+            if chrom_x == "__ALL__" or chrom_y == "__ALL__":
+                return self._tile_2d_genome(res, tile_x, tile_y, tile_size, norm, chrom_layout=chrom_layout)
             res_cx = resolve_chrom(chrom_x, self.chrom_names)
             res_cy = resolve_chrom(chrom_y, self.chrom_names)
             mat = np.zeros((tile_size, tile_size), dtype=np.float32)
@@ -365,6 +368,82 @@ class HicAdapter:
             else:
                 vmin = vmax = p98 = 0.0
             return mat, {"resolution": res, "min": vmin, "max": vmax, "p98": p98}
+
+    def _tile_2d_genome(
+        self,
+        res: int,
+        tile_x: int,
+        tile_y: int,
+        tile_size: int,
+        norm: str,
+        chrom_layout: list[tuple[str, int]] | None = None,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        layout = chrom_layout if chrom_layout else [(c, self.chrom_lengths[c]) for c in self.chrom_names]
+        segs: list[tuple[str, int, int]] = []
+        offset = 0
+        for cname, clen in layout:
+            segs.append((cname, offset, int(clen)))
+            offset += int(clen)
+        total_len = offset
+
+        gx0_bp = tile_x * tile_size * res
+        gx1_bp = gx0_bp + tile_size * res
+        gy0_bp = tile_y * tile_size * res
+        gy1_bp = gy0_bp + tile_size * res
+
+        mat = np.zeros((tile_size, tile_size), dtype=np.float32)
+        if gx0_bp >= total_len or gy0_bp >= total_len:
+            mat[:] = np.nan
+            return mat, {"resolution": res, "min": 0.0, "max": 0.0, "p98": 0.0}
+
+        max_c = min(tile_size, int(np.ceil((total_len - gx0_bp) / res)))
+        max_r = min(tile_size, int(np.ceil((total_len - gy0_bp) / res)))
+        if max_c < tile_size:
+            mat[:, max(0, max_c) :] = np.nan
+        if max_r < tile_size:
+            mat[max(0, max_r) :, :] = np.nan
+
+        x_segs = [s for s in segs if (s[1] + s[2]) > gx0_bp and s[1] < gx1_bp]
+        y_segs = [s for s in segs if (s[1] + s[2]) > gy0_bp and s[1] < gy1_bp]
+
+        for cx_req, ox, len_x in x_segs:
+            res_cx = resolve_chrom(cx_req, self.chrom_names)
+            px0 = max(0, (ox - gx0_bp) // res)
+            px1 = min(tile_size, int(np.ceil((ox + len_x - gx0_bp) / res)))
+            if px1 <= px0 or res_cx is None:
+                continue
+            lc0 = max(0, (gx0_bp + px0 * res - ox) // res)
+            w_bins = min(int(np.ceil(len_x / res)) - lc0, px1 - px0)
+            if w_bins <= 0:
+                continue
+            for cy_req, oy, len_y in y_segs:
+                res_cy = resolve_chrom(cy_req, self.chrom_names)
+                py0 = max(0, (oy - gy0_bp) // res)
+                py1 = min(tile_size, int(np.ceil((oy + len_y - gy0_bp) / res)))
+                if py1 <= py0 or res_cy is None:
+                    continue
+                lr0 = max(0, (gy0_bp + py0 * res - oy) // res)
+                h_bins = min(int(np.ceil(len_y / res)) - lr0, py1 - py0)
+                if h_bins <= 0:
+                    continue
+                # Reuse single-pair reader via temporary tile alignment when single-tile covers patch
+                sub_tx = lc0 // tile_size
+                sub_ty = lr0 // tile_size
+                patch, _ = self.tile_2d(res_cx, res_cy, res, sub_tx, sub_ty, tile_size=tile_size, norm=norm)
+                ox_in = lc0 - sub_tx * tile_size
+                oy_in = lr0 - sub_ty * tile_size
+                cw = min(w_bins, tile_size - ox_in)
+                ch = min(h_bins, tile_size - oy_in)
+                if cw > 0 and ch > 0:
+                    mat[py0 : py0 + ch, px0 : px0 + cw] = patch[oy_in : oy_in + ch, ox_in : ox_in + cw]
+
+        finite_pos = mat[np.isfinite(mat) & (mat > 0)]
+        if len(finite_pos) > 0:
+            vmin, vmax = float(np.min(finite_pos)), float(np.max(finite_pos))
+            p98 = float(np.percentile(finite_pos, 98))
+        else:
+            vmin = vmax = p98 = 0.0
+        return mat, {"resolution": res, "min": vmin, "max": vmax, "p98": p98}
 
     def get_metadata(self, track_id: str) -> TrackMetadata:
         return TrackMetadata(

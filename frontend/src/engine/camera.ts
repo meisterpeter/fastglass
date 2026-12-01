@@ -1,3 +1,42 @@
+import type { ChromInfo } from '../types';
+
+export const ALL_CHROMS_ID = '__ALL__';
+
+export interface ChromSegment {
+  name: string;
+  offset: number;
+  length: number;
+}
+
+export function buildChromSegments(chroms: ChromInfo[]): { segments: ChromSegment[]; totalLength: number } {
+  const segments: ChromSegment[] = [];
+  let offset = 0;
+  for (const c of chroms) {
+    const len = Math.max(1, Math.floor(c.length));
+    segments.push({ name: c.name, offset, length: len });
+    offset += len;
+  }
+  return { segments, totalLength: offset };
+}
+
+export function genomeBpToChrom(
+  bp: number,
+  segments: ChromSegment[]
+): { chrom: string; localBp: number } | null {
+  if (segments.length === 0) return null;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (bp < s.offset + s.length || i === segments.length - 1) {
+      return { chrom: s.name, localBp: Math.max(0, Math.min(s.length, bp - s.offset)) };
+    }
+  }
+  return null;
+}
+
+export function serializeChromLayout(chroms: ChromInfo[]): string {
+  return chroms.map((c) => `${c.name}:${Math.floor(c.length)}`).join(',');
+}
+
 export interface CameraState {
   chrom: string;
   chromLength: number;
